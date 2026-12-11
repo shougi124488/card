@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>トランプ一括読み取り</title>
+<meta name="claude:search" content="扇形や一列に広げたトランプのデッキを写真・動画・ライブカメラで写し、ブラウザ内の物体検出モデルで全カードの隅の数字とマークを一度に読み取って、欠けている1枚を特定するツール。写真の上に検出したカードの枠が描かれ、52枚の表で見つかったカードと見つからないカードが分かる。緑のフェルト地に白いカードの見た目。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+/* VOICE: practical tool; one photo in, one answer out; few words
+   IDEA: a card table: the fanned deck on felt, answers on white card stock
+   PICTURE: the photo with every detected corner boxed and named; before that, a drawn fan
+   COLOUR and TYPE: felt green, card white, ink black, suit red, gold for what is missing; Zen Kaku Gothic New
+   LAYOUT: one column up to 720px: stage, buttons, answer, 52 grid, settings, model */
+:root{color-scheme:light dark;--bg:light-dark(#f2f4f2,#0b1210);--card:light-dark(#fff,#17201c);--ink:light-dark(#131a16,#e6ece8);--mut:light-dark(#56625b,#97a59d);--line:light-dark(#d3dbd6,#2a3630);--felt:light-dark(#0e4d33,#0a3626);--felt2:light-dark(#0a3a26,#06261b);--red:light-dark(#c8102e,#ff5d70);--acc:#f2c14e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Zen Kaku Gothic New",system-ui,sans-serif;overflow-x:clip}
+button,input,select{font:inherit}
+.wrap{max-width:720px;margin:0 auto;padding:0 max(4vw,12px)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:46px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-weight:700;cursor:pointer;text-align:center;-webkit-tap-highlight-color:transparent}
+.btn:focus-visible,.btn:focus-within,.cell:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn[aria-disabled=true]{opacity:.45;pointer-events:none}
+.hid{display:none!important}.mut{color:var(--mut);font-size:14px}.r{color:var(--red)}
+h2{font-size:20px;margin:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:var(--felt);color:#fff;padding:14px 0 16px}
+header h1{margin:0;font-size:26px;line-height:1.1;font-weight:900}
+.hrow{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
+#mstat{font-size:13px;color:#cfe3d8}
+</style>
+<header><div class="wrap"><div class="hrow"><h1>トランプ一括読み取り</h1><span id="mstat">準備中…</span></div></div></header>
+
+<style>
+.stage{position:relative;margin-top:14px;border-radius:16px;overflow:hidden;background:radial-gradient(120% 90% at 50% 25%,#16673f,var(--felt2))}
+#ph{min-height:320px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;color:#e5f1ea;padding:22px 18px}
+#ph svg{width:min(92%,420px);height:auto}
+#phMsg{max-width:30em;font-size:15px}
+#view{display:block;width:100%;height:auto}
+#prog{position:absolute;left:10px;top:10px;right:10px;width:max-content;max-width:calc(100% - 20px);background:rgba(6,38,27,.78);color:#fff;font-weight:700;font-size:14px;padding:4px 12px;border-radius:999px}
+#busy{position:absolute;inset:0;display:grid;place-items:center;background:rgba(6,38,27,.55);color:#fff;font-weight:700;font-size:18px}
+.ctl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+.ctl .wide{grid-column:1/-1}
+.shutter{min-height:62px;font-size:18px}
+#shots{display:flex;gap:6px;overflow-x:auto;padding-top:10px}
+#shots button{flex:none;height:52px;padding:0;border:2px solid transparent;border-radius:6px;overflow:hidden;background:none;cursor:pointer}
+#shots button.on{border-color:var(--acc)}
+#shots img{height:100%;display:block}
+</style>
+<main class="wrap">
+<div class="stage" id="stage">
+  <div id="ph">
+    <svg viewBox="0 0 400 210" aria-hidden="true">
+      <defs><g id="cd"><rect x="-26" y="-150" width="52" height="74" rx="5" fill="#fff" stroke="#0a3a26" stroke-opacity=".3"/></g></defs>
+      <g id="fan"></g>
+    </svg>
+    <div id="phMsg">モデルを読み込むと使えます。</div>
+  </div>
+  <canvas id="view" class="hid"></canvas>
+  <div id="busy" class="hid">解析中…</div>
+  <div id="prog" class="hid"></div>
+  <video id="lv" playsinline muted style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+</div>
+<div class="ctl" id="ctl">
+  <button class="btn pri shutter" id="liveBtn">ライブで読む</button>
+  <label class="btn pri shutter" id="vidLbl">動画で読む<input type="file" accept="video/*" id="vidIn" hidden></label>
+  <label class="btn" id="camLbl">写真を撮って読む<input type="file" accept="image/*" capture="environment" id="camIn" hidden></label>
+  <label class="btn" id="fileLbl">写真から読む<input type="file" accept="image/*" multiple id="fileIn" hidden></label>
+  <button class="btn wide" id="reset">最初から</button>
+</div>
+<div class="ctl hid" id="runCtl"><button class="btn pri shutter wide" id="stopBtn">停止する</button></div>
+<div class="mut hid" id="liveNote" style="margin-top:8px"></div>
+<div id="shots"></div>
+
+<style>
+.res{display:flex;gap:16px;align-items:center;margin:18px 0 6px}
+.bigcard{flex:none;width:92px;height:128px;border-radius:10px;background:#fff;color:#131a16;box-shadow:0 8px 20px rgba(0,0,0,.18);border:1px solid #d3dbd6;position:relative;font-weight:900}
+.bigcard b{position:absolute;left:8px;top:6px;font-size:21px;line-height:1.1;text-align:center}
+.bigcard em{position:absolute;inset:0;display:grid;place-items:center;font-style:normal;font-size:48px}
+.bigcard.rd{color:#c8102e}.bigcard.q{background:var(--felt);color:#fff;border-color:transparent}
+#resT{font-size:28px;font-weight:900;line-height:1.15;text-wrap:balance}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{padding:3px 10px;border-radius:999px;background:var(--acc);color:#1a1405;font-weight:700}
+</style>
+<section>
+  <div class="res"><div class="bigcard q" id="resCard"><em>?</em></div><div><div id="resT">まだ読んでいません</div><div class="mut" id="resS">デッキを広げて、隅の数字とマークが全部見えるように撮ってください。</div></div></div>
+  <div class="chips" id="chips"></div>
+</section>
+
+<style>
+.gridh{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;margin:22px 0 8px}
+.grid{display:grid;grid-template-columns:24px repeat(13,minmax(0,1fr));gap:3px}
+.rh{display:grid;place-items:center;font-size:20px}
+.cell{height:46px;padding:0;border:1px solid var(--line);border-radius:5px;background:var(--card);color:var(--ink);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.05;-webkit-tap-highlight-color:transparent}
+.cell b{font-size:14px}.cell small{font-size:10px;min-height:11px;color:var(--mut)}
+.cell.rd b{color:var(--red)}
+.cell.on{background:var(--felt);border-color:var(--felt)}.cell.on b{color:#fff}.cell.on.rd b{color:#ffb3bd}.cell.on small{color:#cfe3d8}
+.cell.miss{background:var(--acc);border-color:var(--acc)}.cell.miss b,.cell.miss small{color:#1a1405}
+@media(max-width:420px){.cell b{font-size:12px}.grid{gap:2px;grid-template-columns:18px repeat(13,minmax(0,1fr))}}
+</style>
+<div class="gridh"><h2>52枚の読み取り結果</h2><span class="mut">タップで手動切り替え</span></div>
+<div class="grid" id="grid"></div>
+
+<style>
+.box{margin-top:18px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.frow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;margin-top:10px}
+select{min-height:44px;font-size:16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px}
+input[type=range]{width:100%;accent-color:var(--felt);height:32px}
+.tips{margin:20px 0 40px}.tips ul{margin:6px 0 0;padding-left:1.2em}.tips li{margin:3px 0}
+</style>
+<div class="box">
+  <h2>読み取り設定</h2>
+  <div class="frow"><label for="grain">細かさ（小さく写ったカード向け）</label>
+    <select id="grain"><option value="1">速い（全体のみ）</option><option value="2" selected>標準（2×2分割）</option><option value="3">細かく（3×3分割）</option></select></div>
+  <div class="frow"><label for="vfps">動画の解析コマ数</label>
+    <select id="vfps"><option value="2">1秒に2コマ（速い）</option><option value="3" selected>1秒に3コマ</option><option value="5">1秒に5コマ（丁寧）</option></select></div>
+  <div class="frow"><label for="thr">確信度のしきい値 <b id="thrV">45%</b></label><span></span>
+    <input type="range" id="thr" min="20" max="80" step="5" value="45" style="grid-column:1/-1"></div>
+  <div class="mut">しきい値を下げると見落としが減り、上げると誤検出が減ります。撮り直さずに結果へ反映されます。</div>
+</div>
+
+<div class="box" id="mbox">
+  <h2>モデル</h2>
+  <p class="mut" id="mdesc" style="margin:6px 0 10px">学習済みのトランプ52種類のモデルが組み込まれています。自分で学習し直したモデル（zip）を使うときだけ、ここから読み込んでください。</p>
+  <div class="ctl" style="margin-top:0">
+    <label class="btn pri" id="mLbl">モデルを読み込む<input type="file" accept=".zip,.json,.bin,.yaml,application/zip" multiple id="mIn" hidden></label>
+    <button class="btn" id="mDel">モデルを削除</button>
+  </div>
+  <div class="mut" id="minfo" style="margin-top:8px"></div>
+</div>
+
+<section class="tips">
+  <h2>うまく読むコツ</h2>
+  <ul>
+    <li>デッキを横一列（または2段）にずらして広げ、<b>左上の数字とマークが全部見える</b>ようにします。</li>
+    <li><b>動画・ライブ</b>は、広げたデッキの端から端まで、カメラを<b>ゆっくり</b>横に動かします（5〜10秒）。2コマ以上で見つかったカードだけを数えるので、誤検出に強くなります。</li>
+    <li>上から真っすぐ、明るい場所で。光の反射が数字にかからないように。</li>
+    <li>1枚に絞れなかったときは、見つからなかったカードのあたりを寄って撮り、「写真から読む」で追加します。結果は合算されます。</li>
+    <li>写真はこの端末の中だけで解析され、どこにも送られません。</li>
+  </ul>
+</section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+{
+const $=s=>document.querySelector(s);
+const SU=[['S','♠',0],['H','♥',1],['D','♦',1],['C','♣',0]];
+const RK=['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
+const DEF=[];for(const r of ['10','2','3','4','5','6','7','8','9','A','J','K','Q'])for(const s of 'CDHS')DEF.push(r+s);
+const nm=c=>SU[(c/13)|0][1]+RK[c%13];
+const isRed=c=>SU[(c/13)|0][2]===1;
+const ls={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+const hasTf=typeof window.tf!=='undefined',hasZip=typeof window.JSZip!=='undefined';
+const WORD={ACE:'A',ONE:'A',TWO:'2',THREE:'3',FOUR:'4',FIVE:'5',SIX:'6',SEVEN:'7',EIGHT:'8',NINE:'9',TEN:'10',JACK:'J',QUEEN:'Q',KING:'K'};
+const SUITW=[['SPADE','S'],['HEART','H'],['DIAMOND','D'],['CLUB','C'],['TREFOIL','C'],['CLOVE','C']];
+
+function parseName(n){
+  const t=String(n).toUpperCase().trim();
+  let r=null,s=null,m=t.match(/^(10|[2-9AJQKT])\s*[-_ ]?\s*([CDHS])$/)||t.match(/^([CDHS])\s*[-_ ]?\s*(10|[2-9AJQKT])$/);
+  if(m){if(/^[CDHS]$/.test(m[1])){s=m[1];r=m[2]}else{r=m[1];s=m[2]}}
+  else{for(const [w,v] of SUITW)if(t.includes(w))s=v;
+    const w=t.split(/[^A-Z0-9]+/);for(const x of w){if(WORD[x]){r=WORD[x];break}if(/^(10|[2-9])$/.test(x)){r=x;break}}}
+  if(r==='T')r='10';
+  const ri=RK.indexOf(r),si=SU.findIndex(u=>u[0]===s);
+  return ri<0||si<0?-1:si*13+ri;
+}
+function parseNames(txt){
+  const inl=txt.match(/^names:\s*\{(.*)\}\s*$/m);
+  if(inl){const out=[];for(const m of inl[1].matchAll(/(\d+)\s*:\s*['"]?([^,'"}]+)['"]?/g))out[+m[1]]=m[2].trim();return out.length?out:null}
+  const lines=txt.split(/\r?\n/),i=lines.findIndex(l=>/^names:\s*$/.test(l));if(i<0)return null;
+  const out=[];for(let k=i+1;k<lines.length;k++){const m=lines[k].match(/^\s+(\d+)\s*:\s*(.+?)\s*$/);if(!m)break;out[+m[1]]=m[2].replace(/^['"]|['"]$/g,'')}
+  return out.length?out:null;
+}
+
+/* ---------- storage ---------- */
+let db=null;
+const req=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+function idbOpen(){return new Promise(res=>{try{const q=indexedDB.open('card-fan',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>res(q.result);q.onerror=()=>res(null)}catch(e){res(null)}})}
+async function kvSet(k,v){if(!db)return;try{await req(db.transaction('kv','readwrite').objectStore('kv').put(v,k))}catch(e){}}
+async function kvGet(k){if(!db)return null;try{return await req(db.transaction('kv','readonly').objectStore('kv').get(k))}catch(e){return null}}
+async function kvDel(k){if(!db)return;try{await req(db.transaction('kv','readwrite').objectStore('kv').delete(k))}catch(e){}}
+
+/* ---------- model ---------- */
+let model=null,S=640,cmap=DEF.map(parseName),mname='';
+async function filesFrom(list){
+  const map={};
+  for(const f of list){
+    if(/\.zip$/i.test(f.name)){if(!hasZip)throw new Error('zipを開くライブラリを読み込めませんでした');const z=await JSZip.loadAsync(f);for(const [p,e] of Object.entries(z.files)){if(!e.dir)map[p.split('/').pop()]=await e.async('arraybuffer')}}
+    else map[f.name]=await f.arrayBuffer();
+  }
+  return map;
+}
+async function loadModel(map){
+  if(!hasTf)throw new Error('TensorFlow.jsを読み込めませんでした');
+  if(!map['model.json'])throw new Error('model.json が見つかりません');
+  const json=JSON.parse(new TextDecoder().decode(map['model.json']));
+  const specs=[],bufs=[];
+  for(const g of json.weightsManifest||[]){specs.push(...g.weights);for(const p of g.paths){const b=map[p.split('/').pop()];if(!b)throw new Error(p+' が見つかりません');bufs.push(new Uint8Array(b))}}
+  const wd=new Uint8Array(bufs.reduce((a,b)=>a+b.length,0));let o=0;for(const b of bufs){wd.set(b,o);o+=b.length}
+  const h={load:async()=>({modelTopology:json.modelTopology,weightSpecs:specs,weightData:wd.buffer,format:json.format,generatedBy:json.generatedBy,convertedBy:json.convertedBy,signature:json.signature,userDefinedMetadata:json.userDefinedMetadata,modelInitializer:json.modelInitializer})};
+  const m=await tf.loadGraphModel(h);
+  const shp=m.inputs&&m.inputs[0]&&m.inputs[0].shape;S=shp&&shp[1]>0?shp[1]:640;
+  const meta=map['metadata.yaml']?parseNames(new TextDecoder().decode(map['metadata.yaml'])):null;
+  const names=meta||DEF;cmap=names.map(parseName);
+  const z=tf.zeros([1,S,S,3]);const out=await m.executeAsync(z);tf.dispose([z,out]);
+  if(model)model.dispose();model=m;
+  mname=`${cmap.filter(c=>c>=0).length}種類のカード · 入力${S}px${meta?'':' · クラス名は既定の並びを使用'}`;
+}
+function setMStat(msg){
+  $('#mstat').textContent=!hasTf?'ライブラリを読み込めませんでした':model?'モデル準備OK':'モデル未読み込み';
+  $('#minfo').textContent=msg||(model?`読み込み済み：${mname}（${tf.getBackend()}）`:'');
+  for(const id of ['#camLbl','#fileLbl','#liveBtn','#vidLbl'])$(id).setAttribute('aria-disabled',model?'false':'true');
+  $('#phMsg').innerHTML=model?'デッキを広げて、<b>隅の数字とマークが全部見えるように</b>撮影してください。':'モデルを準備しています。少し待ってください…';
+}
+
+/* ---------- detection ---------- */
+const cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true});
+function iou(a,b){const w=Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1),h=Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1);if(w<=0||h<=0)return 0;const i=w*h;return i/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-i)}
+function nms(d,th){d=d.slice().sort((a,b)=>b.s-a.s);const keep=[];for(const b of d){if(!keep.some(k=>k.k===b.k&&iou(k,b)>th))keep.push(b)}return keep}
+async function detectRegion(img,sx,sy,sw,sh){
+  cv.width=cv.height=S;const r=S/Math.max(sw,sh);
+  cx.fillStyle='#727272';cx.fillRect(0,0,S,S);cx.imageSmoothingQuality='high';cx.drawImage(img,sx,sy,sw,sh,0,0,sw*r,sh*r);
+  const x=tf.tidy(()=>tf.browser.fromPixels(cv).toFloat().div(255).expandDims(0));
+  const out=await model.executeAsync(x);x.dispose();
+  const outs=Array.isArray(out)?out:[out];let dets=[];
+  const t6=outs.find(t=>t.shape.length===3&&t.shape[2]===6);
+  if(t6){
+    const d=await t6.data();
+    for(let i=0;i<t6.shape[1];i++){const o=i*6;if(d[o+4]<.15)continue;dets.push({x1:d[o],y1:d[o+1],x2:d[o+2],y2:d[o+3],s:d[o+4],k:Math.round(d[o+5])})}
+  }else{
+    const t=outs.find(t=>t.shape.length===3)||outs[0],d=await t.data();
+    const cf=t.shape[1]<t.shape[2],C=cf?t.shape[1]:t.shape[2],Nn=cf?t.shape[2]:t.shape[1],g=(i,c)=>cf?d[c*Nn+i]:d[i*C+c];
+    for(let i=0;i<Nn;i++){let k=-1,s=0;for(let c=4;c<C;c++){const v=g(i,c);if(v>s){s=v;k=c-4}}if(s<.15)continue;
+      const X=g(i,0),Y=g(i,1),w=g(i,2),h=g(i,3);dets.push({x1:X-w/2,y1:Y-h/2,x2:X+w/2,y2:Y+h/2,s,k})}
+    dets=nms(dets,.5);
+  }
+  tf.dispose(outs);
+  if(dets.length&&Math.max(...dets.map(b=>b.x2),...dets.map(b=>b.y2))<=1.5)for(const b of dets){b.x1*=S;b.y1*=S;b.x2*=S;b.y2*=S}
+  for(const b of dets){b.x1=sx+b.x1/r;b.x2=sx+b.x2/r;b.y1=sy+b.y1/r;b.y2=sy+b.y2/r;b.c=b.k>=0&&b.k<cmap.length?cmap[b.k]:-1}
+  return dets.filter(b=>b.c>=0);
+}
+function regions(iw,ih,n){
+  const out=[[0,0,iw,ih]];if(n<2)return out;
+  const ov=.25,tw=iw/(n-(n-1)*ov),th=ih/(n-(n-1)*ov);
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++)out.push([j*tw*(1-ov),i*th*(1-ov),tw,th]);
+  return out;
+}
+
+/* ---------- state ---------- */
+let shots=[],cur=-1,man=new Map(),thr=ls.get('cf2-thr',45)/100;
+let vhits=new Map(),scene=null,mode='',stopReq=false,stream=null,lastMiss=-1;
+const K=2,lv=$('#lv'),fc=document.createElement('canvas'),fx=fc.getContext('2d',{willReadFrequently:true});
+function addHits(dets){const best=new Map();for(const b of dets)if((best.get(b.c)||0)<b.s)best.set(b.c,b.s);
+  for(const [c,s] of best){const a=vhits.get(c)||[];a.push(s);if(a.length>80)a.shift();vhits.set(c,a)}}
+function foundSet(){
+  const f=new Map();
+  for(const sh of shots)if(!sh.frame)for(const b of sh.dets)if(b.s>=thr)f.set(b.c,(f.get(b.c)||0)+1);
+  for(const [c,a] of vhits){const n=a.filter(s=>s>=thr).length;if(n>=K)f.set(c,(f.get(c)||0)+n)}
+  const set=new Set(f.keys());for(const [c,v] of man)v?set.add(c):set.delete(c);
+  return {set,f};
+}
+function render(){
+  const {set,f}=foundSet(),miss=[];for(let c=0;c<52;c++)if(!set.has(c))miss.push(c);
+  const any=shots.length>0||vhits.size>0,showMiss=any&&miss.length<=8;
+  if(miss.length===1&&lastMiss!==miss[0]){try{navigator.vibrate&&navigator.vibrate([60,40,60])}catch(e){}}lastMiss=miss.length===1?miss[0]:-1;
+  let h='';
+  for(let su=0;su<4;su++){h+=`<div class="rh${SU[su][2]?' r':''}">${SU[su][1]}</div>`;
+    for(let r=0;r<13;r++){const c=su*13+r;let cls='cell'+(SU[su][2]?' rd':'');if(set.has(c))cls+=' on';else if(showMiss)cls+=' miss';
+      h+=`<button class="${cls}" data-c="${c}" aria-label="${nm(c)}"><b>${RK[r]}</b><small>${man.has(c)?'手動':f.get(c)?'✓':''}</small></button>`}}
+  $('#grid').innerHTML=h;
+  const rc=$('#resCard'),T=$('#resT'),Sb=$('#resS');$('#chips').innerHTML='';
+  if(!any&&!man.size){rc.className='bigcard q';rc.innerHTML='<em>?</em>';T.textContent='まだ読んでいません';Sb.textContent='デッキを広げて、隅の数字とマークが全部見えるように撮ってください。'}
+  else if(miss.length===1){const c=miss[0];rc.className='bigcard'+(isRed(c)?' rd':'');rc.innerHTML=`<b>${RK[c%13]}<br>${SU[(c/13)|0][1]}</b><em>${SU[(c/13)|0][1]}</em>`;T.textContent=`欠けているのは ${nm(c)}`;Sb.textContent=`51枚を確認しました。写真の枠で読み違いがないかも見てください。`}
+  else if(!miss.length){rc.className='bigcard q';rc.innerHTML='<em>✓</em>';T.textContent='52枚すべて見つかりました';Sb.textContent='欠けはありません。誤検出の可能性があるときは、しきい値を上げてみてください。'}
+  else{rc.className='bigcard q';rc.innerHTML=`<em style="font-size:34px">${miss.length}</em>`;T.textContent=`見つからないカード ${miss.length}枚`;
+    Sb.textContent=miss.length<=8?'欠けているのはこの中のどれかです。このあたりをもう一度写すか、手元で確認してください。':'写りが小さいか、隠れているカードが多いようです。「細かく」にするか、2回に分けて撮ってください。';
+    if(miss.length<=8)$('#chips').innerHTML=miss.map(c=>`<span class="chip${isRed(c)?' r':''}">${nm(c)}</span>`).join('')}
+  $('#shots').innerHTML=shots.length>1?shots.map((s,i)=>`<button class="${i===cur?'on':''}" data-i="${i}" aria-label="写真${i+1}"><img src="${s.thumb}" alt=""></button>`).join(''):'';
+  draw();
+}
+function draw(){
+  const v=$('#view');let sh=shots[cur];
+  if(mode==='live'&&lv.videoWidth)sh={bmp:lv,w:lv.videoWidth,h:lv.videoHeight,sc:scene?scene.k:1,dets:scene?scene.dets:[]};
+  else if(mode==='video'&&scene)sh={bmp:fc,w:fc.width,h:fc.height,sc:1,dets:scene.dets};
+  $('#ph').classList.toggle('hid',!!sh);v.classList.toggle('hid',!sh);if(!sh)return;
+  const d=devicePixelRatio||1,cw=$('#stage').clientWidth,k=cw/sh.w,chh=sh.h*k,W=Math.round(cw*d),Hh=Math.round(chh*d);
+  if(v.width!==W||v.height!==Hh){v.width=W;v.height=Hh;v.style.height=chh+'px'}
+  const g=v.getContext('2d');g.setTransform(d,0,0,d,0,0);g.drawImage(sh.bmp,0,0,cw,chh);
+  const fs=Math.max(11,Math.min(15,cw/40));g.font=`700 ${fs}px "Zen Kaku Gothic New",sans-serif`;g.textBaseline='bottom';
+  for(const b of sh.dets){if(b.s<thr)continue;
+    const x=b.x1*sh.sc*k,y=b.y1*sh.sc*k,w=(b.x2-b.x1)*sh.sc*k,h=(b.y2-b.y1)*sh.sc*k;
+    g.lineWidth=2;g.strokeStyle='#f2c14e';g.strokeRect(x,y,w,h);
+    const t=nm(b.c),tw=g.measureText(t).width+8;let ly=y-1;if(ly-fs-4<0)ly=y+h+fs+5;
+    g.fillStyle='rgba(255,255,255,.92)';g.fillRect(x,ly-fs-4,tw,fs+4);g.fillStyle=isRed(b.c)?'#c8102e':'#131a16';g.fillText(t,x+4,ly-1);
+  }
+}
+
+/* ---------- photos ---------- */
+async function loadImg(f){const u=URL.createObjectURL(f);try{const im=new Image();im.src=u;await im.decode();return im}finally{setTimeout(()=>URL.revokeObjectURL(u),3000)}}
+async function analyzeFiles(fs){
+  if(!model||!fs.length)return;
+  const bz=$('#busy');bz.classList.remove('hid');
+  for(const [fi,f] of fs.entries()){
+    try{
+      const img=await loadImg(f),iw=img.naturalWidth,ih=img.naturalHeight,rs=regions(iw,ih,+$('#grain').value),t0=performance.now();
+      let all=[];
+      for(const [i,r] of rs.entries()){bz.textContent=`解析中 ${fs.length>1?`写真${fi+1}/${fs.length} · `:''}${i+1}/${rs.length}`;await tf.nextFrame();all.push(...await detectRegion(img,...r))}
+      all=nms(all,.45);
+      const sc=Math.min(1,1600/Math.max(iw,ih)),c=document.createElement('canvas');c.width=Math.round(iw*sc);c.height=Math.round(ih*sc);c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+      const tc=document.createElement('canvas');tc.height=52;tc.width=Math.round(52*iw/ih);tc.getContext('2d').drawImage(c,0,0,tc.width,tc.height);
+      shots.push({bmp:c,w:c.width,h:c.height,sc,dets:all,thumb:tc.toDataURL('image/jpeg',.7),ms:performance.now()-t0});cur=shots.length-1;
+    }catch(e){$('#minfo').textContent='解析でエラー：'+e.message}
+  }
+  bz.classList.add('hid');render();
+  const last=shots[cur];if(last)$('#minfo').textContent=`読み込み済み：${mname} · 直近の解析 ${(last.ms/1000).toFixed(1)}秒`;
+}
+
+/* ---------- video & live ---------- */
+async function detectAll(src,w,h){let all=[];for(const r of regions(w,h,+$('#grain').value))all.push(...await detectRegion(src,...r));return nms(all,.45)}
+function grabFrame(src,vw,vh){const k=Math.min(1,1920/Math.max(vw,vh)),w=Math.round(vw*k),h=Math.round(vh*k);if(fc.width!==w||fc.height!==h){fc.width=w;fc.height=h}fx.drawImage(src,0,0,w,h);return k}
+const prog=t=>{const p=$('#prog');p.textContent=t;p.classList.toggle('hid',!t)};
+function setRun(m){mode=m;stopReq=false;$('#ctl').classList.toggle('hid',!!m);$('#runCtl').classList.toggle('hid',!m);if(!m)prog('')}
+function keepFrame(){
+  if(!scene)return;const c=document.createElement('canvas');c.width=fc.width;c.height=fc.height;c.getContext('2d').drawImage(fc,0,0);
+  const tc=document.createElement('canvas');tc.height=52;tc.width=Math.round(52*c.width/c.height);tc.getContext('2d').drawImage(c,0,0,tc.width,tc.height);
+  shots.push({bmp:c,w:c.width,h:c.height,sc:1,dets:scene.dets,thumb:tc.toDataURL('image/jpeg',.7),frame:true});cur=shots.length-1;
+}
+function seek(v,t){return new Promise(res=>{const done=()=>{clearTimeout(to);v.removeEventListener('seeked',done);res()};const to=setTimeout(done,4000);v.addEventListener('seeked',done);v.currentTime=t})}
+async function analyzeVideo(f){
+  if(!model)return;
+  const v=document.createElement('video'),u=URL.createObjectURL(f);v.muted=true;v.playsInline=true;v.preload='auto';v.src=u;
+  setRun('video');prog('動画を開いています…');
+  try{
+    await new Promise((res,rej)=>{v.onloadedmetadata=res;v.onerror=()=>rej(new Error('この動画は開けませんでした（形式を確認してください）'))});
+    try{await v.play();v.pause()}catch(e){}
+    const dur=v.duration;if(!isFinite(dur)||dur<=0)throw new Error('動画の長さを読めませんでした');
+    const fps=+$('#vfps').value||3,n=Math.max(1,Math.floor(dur*fps)),t0=performance.now();
+    for(let i=0;i<n&&!stopReq;i++){
+      await seek(v,Math.min(dur-.05,(i+.5)/fps));
+      grabFrame(v,v.videoWidth,v.videoHeight);
+      const dets=await detectAll(fc,fc.width,fc.height);addHits(dets);scene={dets,k:1};
+      const el=(performance.now()-t0)/1000,rest=el/(i+1)*(n-i-1);
+      prog(`動画を解析中 ${i+1}/${n}コマ · 残り約${Math.ceil(rest)}秒`);render();await tf.nextFrame();
+    }
+    keepFrame();
+  }catch(e){$('#minfo').textContent='動画の解析でエラー：'+e.message}
+  finally{URL.revokeObjectURL(u);setRun('');render()}
+}
+async function startLive(){
+  if(!model)return;
+  const note=$('#liveNote');note.classList.add('hid');
+  try{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('none');
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
+  }catch(e){
+    note.innerHTML='この画面ではカメラ映像を直接使えません。<b>「動画で読む」</b>で、スマホで撮った動画を読み込むと同じようにスキャンできます。';note.classList.remove('hid');return;
+  }
+  lv.srcObject=stream;try{await lv.play()}catch(e){}
+  setRun('live');prog('ライブ読み取り中 · デッキの上をゆっくり動かしてください');
+  const loop=()=>{if(mode!=='live')return;draw();requestAnimationFrame(loop)};requestAnimationFrame(loop);
+  let fr=0;const t0=performance.now();
+  while(!stopReq){
+    if(!lv.videoWidth){await new Promise(r=>setTimeout(r,100));continue}
+    const k=grabFrame(lv,lv.videoWidth,lv.videoHeight);
+    const dets=await detectAll(fc,fc.width,fc.height);addHits(dets);scene={dets,k:1/k};fr++;
+    const {set}=foundSet();prog(`ライブ読み取り中 · ${set.size}/52枚 · ${(fr/((performance.now()-t0)/1000)).toFixed(1)}コマ/秒`);
+    render();await tf.nextFrame();
+  }
+  keepFrame();scene&&(scene.k=1);
+  stream.getTracks().forEach(t=>t.stop());stream=null;lv.srcObject=null;setRun('');render();
+}
+
+/* ---------- events ---------- */
+$('#liveBtn').onclick=startLive;
+$('#vidIn').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(f)await analyzeVideo(f)};
+$('#stopBtn').onclick=()=>{stopReq=true;prog('停止しています…')};
+$('#vfps').value=String(ls.get('cf2-vfps',3));$('#vfps').onchange=()=>ls.set('cf2-vfps',+$('#vfps').value);
+$('#camIn').onchange=$('#fileIn').onchange=async e=>{const fs=[...e.target.files];e.target.value='';await analyzeFiles(fs)};
+$('#reset').onclick=()=>{shots=[];cur=-1;man.clear();vhits.clear();scene=null;render()};
+$('#shots').onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;cur=+b.dataset.i;render()};
+$('#grid').onclick=e=>{const b=e.target.closest('.cell');if(!b)return;const c=+b.dataset.c;
+  const now=foundSet().set.has(c);man.delete(c);const det=foundSet().set.has(c);
+  if(!now===det)man.delete(c);else man.set(c,!now);render()};
+$('#thr').value=Math.round(thr*100);$('#thrV').textContent=Math.round(thr*100)+'%';
+$('#thr').oninput=()=>{thr=$('#thr').value/100;$('#thrV').textContent=$('#thr').value+'%';ls.set('cf2-thr',+$('#thr').value);render()};
+$('#grain').value=String(ls.get('cf2-grain',2));$('#grain').onchange=()=>ls.set('cf2-grain',+$('#grain').value);
+$('#mIn').onchange=async e=>{const fs=[...e.target.files];e.target.value='';if(!fs.length)return;
+  setMStat('モデルを読み込み中…');
+  try{const map=await filesFrom(fs);await loadModel(map);await kvSet('model',map);setMStat()}catch(err){setMStat('読み込めませんでした：'+err.message)}};
+$('#mDel').onclick=async()=>{if(model){model.dispose();model=null}await kvDel('model');setMStat('モデルを削除しました')};
+const ro=new ResizeObserver(()=>draw());ro.observe($('#stage'));
+
+/* fan illustration */
+{let h='';const n=13;for(let i=0;i<n;i++){const a=-54+i*9,c=i%4,red=c===1||c===2;
+  h+=`<g transform="translate(200 205) rotate(${a})"><use href="#cd"/><text x="-21" y="-133" font-size="12" font-weight="700" fill="${red?'#c8102e':'#131a16'}" font-family="sans-serif">${RK[(i*5)%13]}</text><text x="-21" y="-120" font-size="11" fill="${red?'#c8102e':'#131a16'}">${SU[c][1]}</text></g>`}
+ $('#fan').innerHTML=h}
+
+/* ---------- boot ---------- */
+(async()=>{
+  render();setMStat();
+  db=await idbOpen();
+  if(!hasTf)return;
+  try{const map=await kvGet('model');if(map){setMStat('保存済みモデルを準備中…');await loadModel(map);setMStat();return}}catch(e){setMStat('保存済みモデルを読み込めませんでした：'+e.message)}
+  try{
+    setMStat('組み込みモデルを読み込み中…');
+    const [j,mt,w]=await Promise.all(['model/model.json','model/metadata.txt','model/weights.b64.txt'].map(u=>fetch(u).then(r=>{if(!r.ok)throw new Error(u);return u.endsWith('.json')?r.arrayBuffer():r.text()})));
+    const bin=atob(w.trim()),u8=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
+    await loadModel({'model.json':j,'metadata.yaml':new TextEncoder().encode(mt).buffer,'weights.bin':u8.buffer});setMStat();
+  }catch(e){setMStat('組み込みモデルを読み込めませんでした：'+e.message)}
+})();
+}
+</script>
+</body>
+</html>
